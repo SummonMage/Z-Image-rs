@@ -1,6 +1,8 @@
 //! Single-image, local Z-Image-Turbo inference.
 
 mod checkpoint;
+#[cfg(test)]
+mod tests;
 
 use std::path::Path;
 
@@ -38,6 +40,24 @@ fn tokenize(root: &Path, prompt: &str, limit: usize) -> Result<Vec<u32>> {
         .map_err(anyhow::Error::from_boxed)?;
     ensure!(!tokens.is_empty(), "tokenizer returned no tokens");
     Ok(tokens.get_ids().iter().take(limit).copied().collect())
+}
+
+fn denoise(
+    mut x: Tensor,
+    steps: usize,
+    shift: f64,
+    predict: impl Fn(&Tensor, &Tensor) -> Result<Tensor>,
+) -> Result<Tensor> {
+    // get_schedule takes the log of the static FlowMatch shift.
+    let sigmas = get_schedule(steps, shift.ln());
+    for (i, pair) in sigmas.windows(2).enumerate() {
+        eprintln!("Denoising {}/{steps}", i + 1);
+        let t = Tensor::new(&[(1.0 - pair[0]) as f32], x.device())?;
+        let pred = predict(&x, &t)?;
+        // Z-Image predicts negative velocity. Accumulate Euler updates in f32.
+        x = (x + (pred.to_dtype(DType::F32)? * (pair[0] - pair[1]))?)?;
+    }
+    Ok(x)
 }
 
 /// Run the three model stages sequentially so their weights need not coexist.
@@ -79,27 +99,30 @@ pub fn generate(
     let mask = Tensor::ones((1, len), DType::U8, device)?;
     let shape = (1, ckpt.transformer.in_channels, 1, height / 8, width / 8);
     let noise = Noise::new(seed).latent(shape.1 * shape.3 * shape.4);
-    let mut x = Tensor::from_vec(noise, shape, device)?;
-    {
+    let x = Tensor::from_vec(noise, shape, device)?;
+    let x = {
         let vb = ckpt.transformer_weights.builder(dtype, device)?;
-        let model = ZImageTransformer2DModel::new(&ckpt.transformer, vb)
-            .context("loading transformer")?;
-        // get_schedule takes the log of the static FlowMatch shift.
-        let sigmas = get_schedule(steps, ckpt.shift.ln());
-        for (i, pair) in sigmas.windows(2).enumerate() {
-            eprintln!("Denoising {}/{steps}", i + 1);
-            let t = Tensor::new(&[(1.0 - pair[0]) as f32], device)?;
-            let pred = model
-                .forward(&x.to_dtype(dtype)?, &t, &features, &mask)
-                .context("predicting Z-Image velocity")?;
-            // Z-Image predicts negative velocity. Accumulate Euler updates in f32.
-            x = (x + (pred.to_dtype(DType::F32)? * (pair[0] - pair[1]))?)?;
-        }
-    }
+        let model =
+            ZImageTransformer2DModel::new(&ckpt.transformer, vb).context("loading transformer")?;
+        denoise(x, steps, ckpt.shift, |x, t| {
+            model
+                .forward(&x.to_dtype(dtype)?, t, &features, &mask)
+                .context("predicting Z-Image velocity")
+        })?
+    };
     let vb = ckpt.vae_weights.builder(DType::F32, device)?;
     let vae = AutoEncoderKL::new(&ckpt.vae, vb).context("loading VAE")?;
     let image = vae.decode(&x.squeeze(2)?).context("decoding latents")?;
-    let pixels = postprocess_image(&image)?
+    to_rgb(&image, width, height)
+}
+
+fn to_rgb(image: &Tensor, width: usize, height: usize) -> Result<RgbImage> {
+    ensure!(
+        image.dims() == [1, 3, height, width],
+        "unexpected VAE output shape: {:?}",
+        image.dims()
+    );
+    let pixels = postprocess_image(image)?
         .squeeze(0)?
         .permute((1, 2, 0))?
         .contiguous()?
