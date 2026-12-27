@@ -43,7 +43,13 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let device = match args.device {
+    let session = mage_inference::runtime::Session::enter().map_err(anyhow::Error::msg)?;
+    let backend = match session.backend() {
+        "auto" => args.device,
+        "cuda" => Backend::Cuda,
+        _ => Backend::Cpu,
+    };
+    let device = match backend {
         Backend::Cpu => Device::Cpu,
         Backend::Cuda => Device::new_cuda(0).context("CUDA requires --features cuda")?,
         Backend::Metal => Device::new_metal(0).context("Metal requires --features metal")?,

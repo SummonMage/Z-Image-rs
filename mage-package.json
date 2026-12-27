@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "executable": "z-image",
+  "operations": {
+    "z-image.generate": {
+      "args": ["--prompt", "$prompt", "--seed", "$seed", "--output", "!result.png"],
+      "params": {"prompt": "string", "seed": "u32"}
+    }
+  }
+}

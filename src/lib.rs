@@ -1,6 +1,7 @@
 //! Single-image, local Z-Image-Turbo inference.
 
 mod checkpoint;
+mod packed;
 #[cfg(test)]
 mod tests;
 
@@ -102,13 +103,22 @@ pub fn generate(
     let x = Tensor::from_vec(noise, shape, device)?;
     let x = {
         let vb = ckpt.transformer_weights.builder(dtype, device)?;
-        let model =
-            ZImageTransformer2DModel::new(&ckpt.transformer, vb).context("loading transformer")?;
-        denoise(x, steps, ckpt.shift, |x, t| {
-            model
-                .forward(&x.to_dtype(dtype)?, t, &features, &mask)
-                .context("predicting Z-Image velocity")
-        })?
+        if device.is_cpu() && mage_inference::candle09::enabled() {
+            let model = packed::Transformer::new(&ckpt.transformer, vb)
+                .context("loading packed transformer")?;
+            denoise(x, steps, ckpt.shift, |x, t| {
+                model.forward(&x.to_dtype(dtype)?, t, &features, &mask)
+                    .context("predicting Z-Image velocity")
+            })?
+        } else {
+            let model =
+                ZImageTransformer2DModel::new(&ckpt.transformer, vb).context("loading transformer")?;
+            denoise(x, steps, ckpt.shift, |x, t| {
+                model
+                    .forward(&x.to_dtype(dtype)?, t, &features, &mask)
+                    .context("predicting Z-Image velocity")
+            })?
+        }
     };
     let vb = ckpt.vae_weights.builder(DType::F32, device)?;
     let vae = AutoEncoderKL::new(&ckpt.vae, vb).context("loading VAE")?;
