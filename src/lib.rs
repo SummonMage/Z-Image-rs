@@ -2,6 +2,7 @@
 
 mod checkpoint;
 mod packed;
+mod text;
 #[cfg(test)]
 mod tests;
 
@@ -10,7 +11,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use candle_core::{DType, Device, Tensor};
 use candle_transformers::models::z_image::{
-    AutoEncoderKL, ZImageTextEncoder, ZImageTransformer2DModel, get_schedule, postprocess_image,
+    AutoEncoderKL, get_schedule, postprocess_image,
 };
 use checkpoint::Checkpoint;
 use image::RgbImage;
@@ -93,32 +94,19 @@ pub fn generate(
     );
     let features = {
         let vb = ckpt.text_weights.builder(dtype, device)?;
-        let encoder = ZImageTextEncoder::new(&ckpt.text, vb).context("loading text encoder")?;
         let input = Tensor::from_vec(ids, (1, len), device)?;
-        encoder.forward(&input).context("encoding prompt")?
+        text::encode(&ckpt.text, vb, &input).context("encoding prompt")?
     };
-    let mask = Tensor::ones((1, len), DType::U8, device)?;
     let shape = (1, ckpt.transformer.in_channels, 1, height / 8, width / 8);
     let noise = Noise::new(seed).latent(shape.1 * shape.3 * shape.4);
     let x = Tensor::from_vec(noise, shape, device)?;
     let x = {
         let vb = ckpt.transformer_weights.builder(dtype, device)?;
-        if device.is_cpu() && mage_inference::candle09::enabled() {
-            let model = packed::Transformer::new(&ckpt.transformer, vb)
-                .context("loading packed transformer")?;
-            denoise(x, steps, ckpt.shift, |x, t| {
-                model.forward(&x.to_dtype(dtype)?, t, &features, &mask)
-                    .context("predicting Z-Image velocity")
-            })?
-        } else {
-            let model =
-                ZImageTransformer2DModel::new(&ckpt.transformer, vb).context("loading transformer")?;
-            denoise(x, steps, ckpt.shift, |x, t| {
-                model
-                    .forward(&x.to_dtype(dtype)?, t, &features, &mask)
-                    .context("predicting Z-Image velocity")
-            })?
-        }
+        let model = packed::Transformer::new(&ckpt.transformer, vb).context("loading transformer")?;
+        denoise(x, steps, ckpt.shift, |x, t| {
+            model.forward(&x.to_dtype(dtype)?, t, &features)
+                .context("predicting Z-Image velocity")
+        })?
     };
     let vb = ckpt.vae_weights.builder(DType::F32, device)?;
     let vae = AutoEncoderKL::new(&ckpt.vae, vb).context("loading VAE")?;

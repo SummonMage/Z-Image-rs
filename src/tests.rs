@@ -1,6 +1,7 @@
 use std::fs;
 
 use candle_nn::{VarBuilder, VarMap};
+use candle_transformers::models::z_image::{ZImageTextEncoder, ZImageTransformer2DModel};
 use serde_json::json;
 use tokenizers::{
     AddedToken, models::wordlevel::WordLevel, pre_tokenizers::whitespace::WhitespaceSplit,
@@ -128,6 +129,34 @@ fn checkpoint(root: &Path) -> Result<()> {
         |vb| AutoEncoderKL::new(&vae, vb),
     )?;
     Ok(())
+}
+
+#[test]
+fn shared_compute_matches_candle_on_miniature_checkpoint() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    checkpoint(dir.path())?;
+    let ckpt = Checkpoint::load(dir.path())?;
+    let device = &Device::Cpu;
+    let vb = ckpt.text_weights.builder(DType::F32, device)?;
+    let ids = Tensor::new(&[[5u32, 1, 2, 6, 5, 4]], device)?;
+    let expected = ZImageTextEncoder::new(&ckpt.text, vb.clone())?.forward(&ids)?;
+    let cap = text::encode(&ckpt.text, vb, &ids)?;
+    let check = |a: &Tensor, b: &Tensor| -> Result<()> {
+        let error = (a - b)?.abs()?.max_all()?.to_scalar::<f32>()?;
+        ensure!(error < 1e-4, "maximum error {error}");
+        Ok(())
+    };
+    check(&expected, &cap)?;
+
+    let vb = ckpt.transformer_weights.builder(DType::F32, device)?;
+    let shape = (1, 16, 1, 4, 4);
+    let x = Tensor::from_vec(Noise::new(42).latent(256), shape, device)?;
+    let t = Tensor::new(&[0.5f32], device)?;
+    let mask = Tensor::ones((1, 6), DType::U8, device)?;
+    let expected = ZImageTransformer2DModel::new(&ckpt.transformer, vb.clone())?
+        .forward(&x, &t, &cap, &mask)?;
+    let actual = packed::Transformer::new(&ckpt.transformer, vb)?.forward(&x, &t, &cap)?;
+    check(&expected, &actual)
 }
 
 #[test]
