@@ -6,6 +6,7 @@ rust-version = "1.88"
 description = "Local native Rust inference for Z-Image-Turbo Diffusers checkpoints"
 
 [features]
+vulkan = ["mage-inference/vulkan"]
 cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
 metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]
 

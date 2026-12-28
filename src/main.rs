@@ -9,6 +9,8 @@ use z_image::{Options, generate};
 #[derive(Clone, Copy, ValueEnum)]
 enum Backend {
     Cpu,
+    #[cfg(feature = "vulkan")]
+    Vulkan,
     Cuda,
     Metal,
 }
@@ -33,7 +35,7 @@ struct Args {
     /// Number of transformer evaluations (not counting the terminal zero).
     #[arg(long, default_value_t = 8)]
     steps: usize,
-    /// GPU backends require the matching build feature.
+    /// GPU backends require the matching build feature. Set ARCANA_VRAM_GIB for Vulkan.
     #[arg(long, value_enum, default_value = "cpu")]
     device: Backend,
     /// Use float32 instead of bfloat16 on the GPU.
@@ -46,6 +48,8 @@ fn main() -> Result<()> {
     let _session = mage_inference::runtime::Session::enter().map_err(anyhow::Error::msg)?;
     let device = mage_inference::candle09::device_for(match args.device {
         Backend::Cpu => "cpu",
+        #[cfg(feature = "vulkan")]
+        Backend::Vulkan => "vulkan",
         Backend::Cuda => "cuda",
         Backend::Metal => "metal",
     })?;
